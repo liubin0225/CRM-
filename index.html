@@ -1,0 +1,318 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bellagio CRM · 订货与库存演示</title>
+<style>
+:root{color-scheme:light;--ink:#172a2d;--muted:#506663;--accent:#07685d;--surface:#fff;--line:#d6e0de;--pale:#eaf5f2;--bg:#f4f7f6}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+header{background:#102e2e;color:white;padding:25px max(22px,calc((100vw - 1300px)/2));display:flex;align-items:center;justify-content:space-between;gap:20px;flex-wrap:wrap}
+.brand{font:600 1.65rem Georgia,serif;letter-spacing:.04em}.sub{color:#d0e6e1;margin-top:3px}header label{display:grid;gap:5px}
+main{max-width:1344px;margin:auto;padding:20px 22px 48px}nav{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:20px}
+button,input,select{font:inherit;border:1px solid #aebfba;border-radius:7px;padding:8px 11px;background:white;color:var(--ink)}
+button{cursor:pointer;font-weight:600}button.primary,button[aria-current="page"]{background:var(--accent);border-color:var(--accent);color:white}button:disabled{opacity:.5;cursor:default}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid #3fa997;outline-offset:2px}
+h1{font-size:clamp(1.45rem,3vw,2rem);line-height:1.2;margin:0 0 8px}h2{font-size:1.2rem;margin:0 0 12px}
+p{margin:0 0 12px}.muted{color:var(--muted)}.panel{background:var(--surface);border:1px solid var(--line);border-radius:11px;padding:17px;margin-top:16px}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(168px,1fr));gap:10px;margin:17px 0}.tile{background:var(--pale);border:1px solid var(--line);border-radius:9px;padding:12px 15px}.tile strong{display:block;font-size:1.45rem}
+.scroll{overflow-x:auto}table{width:100%;border-collapse:collapse;text-align:left}th,td{padding:10px 11px;border-bottom:1px solid var(--line);white-space:nowrap}th{background:#f0f5f4;font-size:.875rem}tbody tr:last-child td{border-bottom:0}
+form,.controls{display:flex;flex-wrap:wrap;align-items:end;gap:10px}form label,.controls label{display:grid;gap:4px}input[type=number]{width:83px}
+.tag{background:var(--pale);border-radius:6px;padding:3px 8px}.alert{background:#fff0d9;color:#784604}#message{min-height:1.5em;color:#075d51;font-weight:600;margin-top:9px}#message.error{color:#943b25}
+footer{padding-top:16px;color:var(--muted);font-size:.875rem}@media(max-width:600px){main{padding:15px 12px}header{padding:17px 12px}.panel{padding:12px}}
+</style>
+</head>
+<body>
+<header><div><div class="brand">BELLAGIO SPAS</div><div class="sub">经销商订货与库存管理 · 模拟数据</div></div>
+<label>切换演示身份<select id="identity"><option value="staff">Bellagio 内部团队</option><option value="us">Dealer · 北美 A（USD）</option><option value="eu">Dealer · 欧洲 B（EUR）</option></select></label></header>
+<main><nav id="nav" aria-label="模块"></nav><div id="view"></div><div id="message" role="status"></div><footer><button id="reset">重置演示数据</button>　数据保存在当前浏览器。身份切换用于演示角色视图。</footer></main>
+<script>
+'use strict';
+const warehouses = {cn:'中国工厂',la:'Los Angeles',sv:'Savannah',nj:'New Jersey',eu:'欧洲仓（示例）'};
+const products = {
+  PURE78:{name:'Pure 78',list:{USD:6000,EUR:5600},group:{standard:.12,partner:.18}},
+  AS215:{name:'American Standard 215',list:{USD:8200,EUR:7700},group:{standard:.10,partner:.16}},
+  AD230:{name:'American Deluxe 230',list:{USD:11000,EUR:10300},group:{standard:.08,partner:.15}}
+};
+const dealers = {
+  us:{name:'北美 A',currency:'USD',group:'partner',override:{AD230:.20},limit:50000,openingUse:12000,locations:['la','sv','nj']},
+  eu:{name:'欧洲 B',currency:'EUR',group:'standard',override:{PURE78:.14},limit:35000,openingUse:6000,locations:['eu']}
+};
+const stages = ['新商机','已联系','报价','谈判','成交','流失'];
+const storageKey = 'bellagio-crm-demo-v1';
+function initialState(){
+  const levels = {
+    cn:[[32,12,5,12,30],[12,3,2,10,24],[7,2,0,8,18]],
+    la:[[17,3,0,6,16],[12,2,0,4,12],[5,1,0,2,6]],
+    sv:[[6,2,2,8,20],[8,1,0,4,10],[4,0,0,2,7]],
+    nj:[[5,2,1,6,14],[9,0,0,4,10],[5,1,0,2,6]],
+    eu:[[12,2,0,6,16],[5,2,1,5,12],[2,1,0,3,8]]
+  };
+  return {
+    stock:Object.fromEntries(Object.entries(levels).flatMap(([wh,rows])=>Object.keys(products).map((sku,i)=>{
+      const [onHand,reserved,inbound,min,max]=rows[i];
+      return [wh+'/'+sku,{wh,sku,onHand,reserved,inbound,min,max}];
+    }))),
+    transfers:[],
+    pricing:{},
+    orders:[
+      {id:'DEMO-1001',dealer:'us',wh:'sv',sku:'PURE78',qty:1,unit:4920,status:'已发货',shipment:'SAV-DEMO-001',backorder:0,carryCredit:false},
+      {id:'DEMO-2001',dealer:'eu',wh:'eu',sku:'AS215',qty:1,unit:6930,status:'待补货',shipment:'—',backorder:1,carryCredit:false}
+    ],
+    opportunities:[{id:1,name:'美国东北区分销',owner:'北美销售',next:'确认首批采购与展厅样机',due:'2026-12-10',stage:'谈判'}],
+    sequence:3000
+  };
+}
+let state;
+try{state=JSON.parse(localStorage.getItem(storageKey)) || initialState();}catch{state=initialState();}
+let role='staff', page='inventory', warehouseFilter='all', orderWarehouse='la';
+const esc=value=>String(value).replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
+const money=(value,currency)=>new Intl.NumberFormat('en-US',{style:'currency',currency,maximumFractionDigits:2}).format(value)+' '+currency;
+function unallocatedDemand(row){
+  return state.orders.filter(order=>order.wh===row.wh&&order.sku===row.sku)
+    .reduce((total,order)=>total+order.backorder,0);
+}
+const position=row=>row.onHand-row.reserved+row.inbound-unallocatedDemand(row);
+const available=row=>Math.max(0,row.onHand-row.reserved);
+function shortage(row){return position(row)<row.min;}
+function price(dealer,sku){
+  const product=products[sku];
+  const rules=state.pricing||{};
+  const account=Object.keys(dealers).find(id=>dealers[id]===dealer);
+  const accountRule=rules[account+'/'+sku] ?? dealer.override[sku];
+  const groupRule=rules[dealer.group+'/'+sku] ?? product.group[dealer.group] ?? 0;
+  const discount=typeof accountRule==='number'?accountRule:groupRule;
+  return {discount,unit:Math.round(product.list[dealer.currency]*(1-discount)*100)/100};
+}
+function creditUsed(dealerId){
+  return dealers[dealerId].openingUse+state.orders.filter(order=>order.dealer===dealerId&&order.carryCredit)
+    .reduce((total,order)=>total+order.unit*order.qty,0);
+}
+function recommend(){
+  const result=[];
+  const committed={};
+  const factoryDemand={};
+  for(const row of Object.values(state.stock).filter(row=>row.wh!=='cn'&&shortage(row))){
+    const factory=state.stock['cn/'+row.sku];
+    const transferable=Math.max(0,available(factory)-factory.min-(committed[row.sku]||0));
+    const need=row.max-position(row);
+    const qty=Math.min(need,transferable);
+    committed[row.sku]=(committed[row.sku]||0)+qty;
+    factoryDemand[row.sku]=(factoryDemand[row.sku]||0)+need-qty;
+    result.push({type:'调拨',wh:row.wh,sku:row.sku,qty,need});
+  }
+  for(const sku of Object.keys(products)){
+    const row=state.stock['cn/'+sku];
+    const afterPending=position(row)-(committed[sku]||0);
+    const demand=factoryDemand[sku]||0;
+    const qty=afterPending<row.min||demand ? Math.max(0,row.max+demand-afterPending) : 0;
+    if(qty) result.push({type:'生产',wh:'cn',sku,qty,need:demand});
+  }
+  return result;
+}
+const el=id=>document.getElementById(id);
+function persist(note){try{localStorage.setItem(storageKey,JSON.stringify(state));return note;}catch{return note+' 当前浏览器无法保存数据。';}}
+function message(note='',error=false){el('message').textContent=note;el('message').className=error?'error':'';}
+function tile(label,value){return '<div class="tile">'+esc(label)+'<strong>'+esc(value)+'</strong></div>';}
+function table(head,body,empty='暂无记录'){
+  return '<div class="scroll"><table><thead><tr>'+head.map(value=>'<th scope="col">'+esc(value)+'</th>').join('')+
+    '</tr></thead><tbody>'+(body.length?body.join(''):'<tr><td colspan="'+head.length+'">'+esc(empty)+'</td></tr>')+'</tbody></table></div>';
+}
+const cells=values=>'<tr>'+values.map(value=>'<td>'+value+'</td>').join('')+'</tr>';
+function options(items,selected){return items.map(([id,label])=>'<option value="'+esc(id)+'"'+(id===selected?' selected':'')+'>'+esc(label)+'</option>').join('');}
+function inventoryView(){
+  const rows=Object.values(state.stock);
+  const filtered=rows.filter(row=>warehouseFilter==='all'||warehouseFilter===row.wh);
+  const requests=recommend().filter(row=>warehouseFilter==='all'||warehouseFilter===row.wh);
+  return '<h1>仓库可用量与补货</h1><p class="muted">按仓库和 SKU 管理最低、最高库存。可售量用于接单，库存位置等于实物在库减已占用、加预计入库、再减未分配欠交。</p>'+
+    '<div class="tiles">'+tile('仓库',Object.keys(warehouses).length)+tile('SKU',Object.keys(products).length)+
+    tile('低于阈值的仓库 / SKU',rows.filter(shortage).length)+tile('已确认计划',state.transfers.length)+'</div>'+
+    '<div class="panel"><div class="controls"><label>仓库<select id="warehouse-filter">'+options([['all','所有仓库'],...Object.entries(warehouses)],warehouseFilter)+'</select></label></div>'+
+    table(['仓库','SKU','实物在库','已占用','可售','预计入库','未分配欠交','库存位置','最低','最高','状态'],filtered.map(row=>{
+      const key=row.wh+'/'+row.sku;
+      const fields=['min','max'].map(field=>'<input type="number" min="0" max="9999" step="1" value="'+row[field]+'" aria-label="'+
+        esc(warehouses[row.wh]+' '+row.sku+' '+(field==='min'?'最低库存':'最高库存'))+'" data-limit="'+key+'" data-field="'+field+'">');
+      return cells([esc(warehouses[row.wh]),row.sku,row.onHand,row.reserved,available(row),row.inbound,unallocatedDemand(row),position(row),...fields,
+        shortage(row)?'<span class="tag alert">低于阈值</span>':'<span class="tag">正常</span>']);
+    }))+'</div>'+
+    '<section class="panel"><h2>补货与生产建议</h2><p class="muted">库存位置低于最低值时，按最高值计算缺口。工厂可售库存先保留其最低值，剩余用于调拨。模拟按表内仓库顺序分配。</p>'+
+    table(['类型','目的仓','SKU','建议量','需求量','操作'],requests.map(row=>cells([row.type,esc(warehouses[row.wh]),row.sku,row.qty,row.need,
+      row.qty?'<button type="button" class="primary" data-plan="'+row.wh+'/'+row.sku+'">确认'+row.type+'</button>':'<span class="tag alert">等待工厂产出</span>'])), '当前筛选范围没有补货建议')+
+    '</section><section class="panel"><h2>已确认调拨与生产</h2>'+
+    table(['编号','类型','目的仓','SKU','数量','状态','操作'],state.transfers.filter(row=>warehouseFilter==='all'||warehouseFilter===row.wh)
+      .map(row=>cells([row.id,row.type,esc(warehouses[row.wh]),row.sku,row.qty,row.status,
+        row.status==='已入库'?'—':'<button data-receive="'+row.id+'">模拟入库</button>'])))+'</section>';
+}
+function dealerView(){
+  const dealer=dealers[role];
+  const used=creditUsed(role);
+  const rows=Object.keys(products).map(sku=>{
+    const row=state.stock[orderWarehouse+'/'+sku];
+    const {unit,discount}=price(dealer,sku);
+    return cells([sku,esc(products[sku].name),esc(money(unit,dealer.currency)),Math.round(discount*100)+'%',available(row),
+      '<form data-order="'+sku+'"><input type="number" min="1" step="1" max="999" value="1" aria-label="'+sku+' 订货数量" required><button class="primary">提交订单</button></form>']);
+  });
+  return '<h1>产品与专属报价</h1><p class="muted">'+esc(dealer.name)+' 的价格与仓库可用量。现货不足时，在确认后将短缺数量记为欠交。</p>'+
+    '<div class="tiles">'+tile('信用额度',money(dealer.limit,dealer.currency))+tile('已占信用',money(used,dealer.currency))+tile('可用信用',money(dealer.limit-used,dealer.currency))+'</div>'+
+    '<div class="panel"><div class="controls"><label>供货仓<select id="order-warehouse">'+options(dealer.locations.map(id=>[id,warehouses[id]]),orderWarehouse)+'</select></label></div>'+
+    table(['SKU','产品','我的单价','折扣','可售数量','订货'],rows)+'</div>';
+}
+function ordersView(){
+  const rows=state.orders.filter(order=>role==='staff'||role===order.dealer);
+  return '<h1>订单与发货</h1><p class="muted">按订单查看预留、欠交和发货单号。</p><div class="panel">'+
+    table(['订单号','客户','供货仓','SKU','数量','金额','状态','欠交','发货单号',...(role==='staff'?['操作']:[])],
+      rows.map(order=>cells([order.id,esc(dealers[order.dealer].name),esc(warehouses[order.wh]),order.sku,order.qty,
+        esc(money(order.unit*order.qty,dealers[order.dealer].currency)),order.status,order.backorder,order.shipment,
+        ...(role==='staff'?[order.status==='已发货'?'—':'<button data-fulfill="'+order.id+'">'+(order.backorder?'分配库存':'模拟发货')+'</button>']:[])])))+'</div>';
+}
+function opportunitiesView(){
+  return '<h1>商机管理</h1><div class="panel"><h2>新建商机</h2><form id="opportunity-form">'+
+    '<label>商机名称<input name="name" maxlength="80" required></label><label>负责人<input name="owner" maxlength="50" required></label>'+
+    '<label>下一步<input name="next" maxlength="100" required></label><label>跟进日期<input type="date" name="due" required></label>'+
+    '<button class="primary">新增商机</button></form></div><div class="panel">'+
+    table(['商机','负责人','阶段','下一步','跟进日期'],state.opportunities.map(row=>cells([esc(row.name),esc(row.owner),
+      '<select aria-label="'+esc(row.name)+' 阶段" data-stage="'+row.id+'">'+options(stages.map(stage=>[stage,stage]),row.stage)+'</select>',esc(row.next),esc(row.due)])))+'</div>';
+}
+function pricingView(){
+  const columns=[['standard','标准组'],['partner','合作伙伴组'],['us','北美 A 专属'],['eu','欧洲 B 专属']];
+  const rows=Object.entries(products).map(([sku,product])=>cells([sku,esc(product.name),...columns.map(([scope,label])=>{
+    const key=scope+'/'+sku;
+    const value=(state.pricing||{})[key] ?? (dealers[scope]?dealers[scope].override[sku]:product.group[scope]);
+    return '<input type="number" aria-label="'+esc(sku+' '+label+' 折扣')+'" data-price="'+key+
+      '" min="0" max="100" step="1" placeholder="沿用组价" value="'+(typeof value==='number'?Math.round(value*100):'')+'"> %';
+  })]));
+  return '<h1>客户分组与折扣</h1><p class="muted">同一 SKU 可按客户组设定不同折扣。客户专属折扣优先，留空时沿用所属组。</p>'+
+    '<div class="panel">'+table(['SKU','产品',...columns.map(([,label])=>label)],rows)+'</div>';
+}
+const views={inventory:inventoryView,pricing:pricingView,catalog:dealerView,orders:ordersView,opportunities:opportunitiesView};
+function render(){
+  const tabs=role==='staff'?[['inventory','库存与补货'],['pricing','客户折扣'],['orders','订单与发货'],['opportunities','商机']]:[['catalog','我的价格与库存'],['orders','我的订单与发货']];
+  el('nav').innerHTML=tabs.map(([id,label])=>'<button data-page="'+id+'"'+(id===page?' aria-current="page"':'')+'>'+label+'</button>').join('');
+  el('view').innerHTML=views[page]();
+}
+function finish(note){render();message(persist(note));}
+function confirmPlan(key){
+  const row=recommend().find(row=>row.wh+'/'+row.sku===key && row.qty);
+  if(!row)return;
+  state.stock[key].inbound+=row.qty;
+  if(row.type==='调拨')state.stock['cn/'+row.sku].reserved+=row.qty;
+  state.transfers.unshift({...row,id:++state.sequence,status:row.type==='调拨'?'待出库':'待生产'});
+  finish('已确认'+row.type+'建议 '+row.qty+' 台。');
+}
+function receivePlan(id){
+  const row=state.transfers.find(row=>row.id===id&&row.status!=='已入库');
+  if(!row)return;
+  const destination=state.stock[row.wh+'/'+row.sku];
+  destination.inbound-=row.qty;
+  destination.onHand+=row.qty;
+  if(row.type==='调拨'){
+    const factory=state.stock['cn/'+row.sku];
+    factory.reserved-=row.qty;
+    factory.onHand-=row.qty;
+  }
+  row.status='已入库';
+  finish('已入库 '+row.qty+' 台。');
+}
+function placeOrder(sku,qty){
+  if(!Number.isSafeInteger(qty)||qty<1||qty>999)return message('请输入 1 至 999 台。',true);
+  const dealer=dealers[role];
+  if(!dealer.locations.includes(orderWarehouse)||!products[sku])return;
+  const unit=price(dealer,sku).unit;
+  if(unit*qty+creditUsed(role)>dealer.limit)return message('这笔订单会超出可用信用额度。',true);
+  const stock=state.stock[orderWarehouse+'/'+sku];
+  const backorder=Math.max(0,qty-available(stock));
+  if(backorder&&!window.confirm('其中 '+backorder+' 台为欠交数量。是否提交订单？'))return;
+  stock.reserved+=qty-backorder;
+  const id='DEMO-'+(++state.sequence);
+  state.orders.unshift({id,dealer:role,wh:orderWarehouse,sku,qty,unit,status:backorder?'待补货':'待发货',shipment:'—',backorder,carryCredit:true});
+  page='orders';
+  finish('已创建订单 '+id+'，并计入信用占用。');
+}
+function fulfillOrder(id){
+  const order=state.orders.find(order=>order.id===id&&order.status!=='已发货');
+  if(!order)return;
+  const stock=state.stock[order.wh+'/'+order.sku];
+  if(order.backorder){
+    const qty=Math.min(available(stock),order.backorder);
+    if(!qty)return message('当前供货仓没有可分配库存。',true);
+    stock.reserved+=qty;
+    order.backorder-=qty;
+    order.status=order.backorder?'待补货':'待发货';
+    finish('已为订单预留 '+qty+' 台。');
+    return;
+  }
+  stock.reserved-=order.qty;
+  stock.onHand-=order.qty;
+  order.status='已发货';
+  order.shipment='SHIP-'+order.id.split('-').at(-1);
+  finish('订单已模拟发货，库存已扣减。');
+}
+document.addEventListener('change',event=>{
+  const field=event.target;
+  if(field.id==='identity'){
+    role=field.value;
+    page=role==='staff'?'inventory':'catalog';
+    if(role!=='staff')orderWarehouse=dealers[role].locations[0];
+    render();message();return;
+  }
+  if(field.id==='warehouse-filter'){warehouseFilter=field.value;render();message();return;}
+  if(field.id==='order-warehouse'){orderWarehouse=field.value;render();message();return;}
+  if(role!=='staff')return;
+  if(field.dataset.price){
+    const value=field.valueAsNumber;
+    const accountRule=Object.hasOwn(dealers,field.dataset.price.split('/')[0]);
+    if(field.value===''&&accountRule){
+      state.pricing=state.pricing||{};
+      state.pricing[field.dataset.price]='group';
+      finish('已恢复使用客户组折扣。');
+      return;
+    }
+    if(!Number.isInteger(value)||value<0||value>100){
+      render();message('请填写 0 至 100 的整数百分比。',true);return;
+    }
+    state.pricing=state.pricing||{};
+    state.pricing[field.dataset.price]=value/100;
+    finish('已保存折扣，新订单将使用更新后的价格。');
+  }
+  if(field.dataset.limit){
+    const row=state.stock[field.dataset.limit];
+    const value=field.valueAsNumber;
+    if(!Number.isInteger(value)||value<0||value>9999||(field.dataset.field==='min'?value>row.max:value<row.min)){
+      render();message('请填写 0 至 9999 的整数，并确保最低值不高于最高值。',true);return;
+    }
+    row[field.dataset.field]=value;
+    finish('已更新库存阈值。');
+  }
+  if(field.dataset.stage&&stages.includes(field.value)){
+    const row=state.opportunities.find(row=>row.id===Number(field.dataset.stage));
+    if(row){row.stage=field.value;finish('已更新商机阶段。');}
+  }
+});
+document.addEventListener('click',event=>{
+  const button=event.target.closest('button');
+  if(!button)return;
+  if(button.dataset.page){page=button.dataset.page;render();message();return;}
+  if(button.id==='reset'&&window.confirm('重置当前浏览器里的演示记录？')){
+    state=initialState();finish('演示数据已重置。');return;
+  }
+  if(role!=='staff')return;
+  if(button.dataset.plan)confirmPlan(button.dataset.plan);
+  if(button.dataset.receive)receivePlan(Number(button.dataset.receive));
+  if(button.dataset.fulfill)fulfillOrder(button.dataset.fulfill);
+});
+document.addEventListener('submit',event=>{
+  event.preventDefault();
+  const form=event.target;
+  if(role!=='staff'&&form.dataset.order){placeOrder(form.dataset.order,form.querySelector('input').valueAsNumber);return;}
+  if(role==='staff'&&form.id==='opportunity-form'){
+    const fields=Object.fromEntries(new FormData(form));
+    for(const key of ['name','owner','next'])fields[key]=fields[key].trim();
+    if(!fields.name||!fields.owner||!fields.next)return message('请填写商机名称、负责人和下一步。',true);
+    state.opportunities.push({...fields,id:++state.sequence,stage:stages[0]});
+    finish('已新增商机。');
+  }
+});
+render();
+</script>
+</body>
+</html>
